@@ -1,3 +1,8 @@
+## Tip me!
+> 
+> It takes time and effort for me to make Android Package Manager work properly and be useful, and APM is even tested on **actual, physical hardware**, that being my own phone.
+> You can tip me by going to my KoFi page here, and it would mean alot: https://ko-fi.com/mdaluz08
+
 # APM - Android Package Manager
 
 APM is a GPL-3.0-or-later package manager stack for Android. It combines an APT-like package workflow, a privileged daemon, an Android module system, APK staging helpers, and shell PATH hotload support.
