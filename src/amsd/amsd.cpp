@@ -31,6 +31,7 @@
 #include "ipc_server.hpp"
 #include "logger.hpp"
 #include "request_dispatcher.hpp"
+#include "security.hpp"
 #include "security_manager.hpp"
 
 #include <atomic>
@@ -213,6 +214,13 @@ int main(int argc, char **argv) {
   apm::logger::setDebugControlFile(apm::config::getDebugFlagFile());
   apm::logger::setMinLogLevel(debugMode ? apm::logger::Level::Debug
                                         : apm::logger::Level::Info);
+
+  std::string securityErr;
+  if (!apm::security::ensureSecurityDir(&securityErr)) {
+    apm::logger::error("amsd: failed to secure security directory: " +
+                       securityErr);
+    return 1;
+  }
 
   apm::logger::info("amsd starting");
   apm::logger::info("amsd: debug control file = " +

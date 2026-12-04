@@ -54,6 +54,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cstdlib>
 #include <cstring>
 #include <grp.h>
 #include <sstream>
@@ -107,6 +108,18 @@ static bool hasSuffix(const std::string &s, const std::string &suffix) {
   if (s.size() < suffix.size())
     return false;
   return s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+static bool isSafeFilenameComponent(const std::string &value,
+                                    bool allowUnderscore) {
+  for (unsigned char c : value) {
+    if (std::isalnum(c) || c == '.' || c == '+' || c == '-' || c == '~' ||
+        c == ':' || (allowUnderscore && c == '_')) {
+      continue;
+    }
+    return false;
+  }
+  return true;
 }
 
 // Normalize hex for comparison (strip whitespace, lowercase).
@@ -511,6 +524,16 @@ static bool ensureDebForPackage(
     if (errorMsg)
       *errorMsg = nameErr;
     apm::logger::error("ensureDebForPackage: " + nameErr);
+    return false;
+  }
+
+    if (!isSafeFilenameComponent(pkg.version, false) ||
+      !isSafeFilenameComponent(pkg.architecture, true)) {
+    if (errorMsg)
+      *errorMsg = "Package version or architecture contains unsupported "
+                  "filename characters";
+    apm::logger::error("ensureDebForPackage: invalid package filename fields " +
+                       pkg.packageName);
     return false;
   }
 
@@ -1267,16 +1290,28 @@ static bool installSinglePackage(const PackageEntry &pkg,
   apm::logger::info("installSinglePackage: installing " + pkg.packageName +
                     " from " + debPath);
 
-  std::string tmpRoot =
-      apm::fs::joinPath(apm::config::getCacheDir(),
-                        "apm-install-" + pkg.packageName + "-" + pkg.version);
-
-  if (!apm::fs::createDirs(tmpRoot)) {
+  const std::string cacheDir = apm::config::getCacheDir();
+  if (!apm::fs::createDirs(cacheDir)) {
     if (errorMsg)
-      *errorMsg = "Failed to create temp directory: " + tmpRoot;
-    apm::logger::error("installSinglePackage: cannot create " + tmpRoot);
+      *errorMsg = "Failed to create package cache directory: " + cacheDir;
+    apm::logger::error("installSinglePackage: cannot create " + cacheDir);
     return false;
   }
+
+  std::string tmpPattern =
+      apm::fs::joinPath(cacheDir, "apm-install-" + pkg.packageName + "-XXXXXX");
+  std::vector<char> tmpPatternBytes(tmpPattern.begin(), tmpPattern.end());
+  tmpPatternBytes.push_back('\0');
+  char *createdTmpRoot = ::mkdtemp(tmpPatternBytes.data());
+  if (!createdTmpRoot) {
+    if (errorMsg)
+      *errorMsg = "Failed to create package temp directory: " +
+                  std::string(std::strerror(errno));
+    apm::logger::error("installSinglePackage: cannot create package temp "
+                       "directory");
+    return false;
+  }
+  const std::string tmpRoot(createdTmpRoot);
 
   std::string workDir = apm::fs::joinPath(tmpRoot, "work");
   if (!apm::fs::createDirs(workDir)) {

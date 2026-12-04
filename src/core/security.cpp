@@ -39,7 +39,6 @@
 #include <cstring>
 #include <sstream>
 #include <string>
-#include <grp.h>
 #include <sys/file.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -112,14 +111,6 @@ static bool writeAllToFd(int fd, const std::string &data,
   return true;
 }
 
-static bool lookupShellGroup(gid_t &gidOut) {
-  struct group *shellGroup = ::getgrnam("shell");
-  if (!shellGroup)
-    return false;
-  gidOut = shellGroup->gr_gid;
-  return true;
-}
-
 } // namespace
 
 bool ensureSecurityDir(std::string *errorMsg) {
@@ -130,11 +121,18 @@ bool ensureSecurityDir(std::string *errorMsg) {
     return false;
   }
 
-  gid_t shellGid = 0;
-  if (lookupShellGroup(shellGid)) {
-    ::chown(secDir.c_str(), 0, shellGid);
+  if (::chmod(secDir.c_str(), 0700) != 0) {
+    if (errorMsg)
+      *errorMsg = "Failed to secure security directory permissions: " +
+                  std::string(std::strerror(errno));
+    return false;
   }
-  ::chmod(secDir.c_str(), 0750);
+  if (::chown(secDir.c_str(), ::geteuid(), ::getegid()) != 0) {
+    if (errorMsg)
+      *errorMsg = "Failed to secure security directory ownership: " +
+                  std::string(std::strerror(errno));
+    return false;
+  }
   return true;
 }
 
@@ -277,7 +275,7 @@ bool writeSession(const SessionState &state, std::string *errorMsg) {
     return false;
 
   const std::string sessionFile = apm::config::getSessionFile();
-  int fd = ::open(sessionFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0660);
+  int fd = ::open(sessionFile.c_str(), O_WRONLY | O_CREAT | O_NOFOLLOW, 0600);
   if (fd < 0) {
     if (errorMsg)
       *errorMsg = "Failed to open session file for writing";
@@ -288,21 +286,27 @@ bool writeSession(const SessionState &state, std::string *errorMsg) {
   const std::string serialized = serializeSession(state);
 
   do {
+    if (::fchown(fd, ::geteuid(), ::getegid()) != 0 ||
+        ::fchmod(fd, 0600) != 0) {
+      if (errorMsg)
+        *errorMsg = "Failed to secure session file: " +
+                    std::string(std::strerror(errno));
+      break;
+    }
     if (!lockFdWithFallback(fd, LOCK_EX, errorMsg))
       break;
+    if (::ftruncate(fd, 0) != 0) {
+      if (errorMsg)
+        *errorMsg = "Failed to truncate session file: " +
+                    std::string(std::strerror(errno));
+      break;
+    }
     if (!writeAllToFd(fd, serialized, errorMsg))
       break;
     ok = true;
   } while (false);
 
   ::close(fd);
-  if (ok) {
-    gid_t shellGid = 0;
-    if (lookupShellGroup(shellGid)) {
-      ::chown(sessionFile.c_str(), 0, shellGid);
-    }
-    ::chmod(sessionFile.c_str(), 0660);
-  }
   return ok;
 }
 

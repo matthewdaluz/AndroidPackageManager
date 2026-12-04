@@ -33,6 +33,7 @@
 #include "logger.hpp"
 #include "manual_package.hpp"
 #include "process_lock.hpp"
+#include "security.hpp"
 #include "status_db.hpp"
 
 #include <chrono>
@@ -529,6 +530,13 @@ int runDaemon(bool debugMode, bool emulatorMode,
   apm::logger::setDebugControlFile(apm::config::getDebugFlagFile());
   apm::logger::setMinLogLevel(debugMode ? apm::logger::Level::Debug
                                         : apm::logger::Level::Info);
+
+  std::string securityErr;
+  if (!apm::security::ensureSecurityDir(&securityErr)) {
+    apm::logger::error("apmd: failed to secure security directory: " +
+                       securityErr);
+    return 1;
+  }
 
   apm::logger::info("apmd starting (IPC transport)");
   apm::logger::info("apmd: debug control file = " +
