@@ -3,7 +3,7 @@
 set -e
 
 # === CONFIG ===
-NDK_PATH="/opt/android-sdk/ndk/29.0.14206865"
+NDK_PATH="/opt/android-sdk/ndk/30.0.16248370"
 API_LEVEL="android-35"
 BUILD_TYPE="Release"
 
@@ -48,6 +48,45 @@ for ABI in "${ABIS[@]}"; do
   echo "Copying output for $ABI..."
   cp -r "$BUILD_DIR"/* "$INSTALL_DIR"/
 
+done
+
+# === CLEANUP ===
+# Items to remove from each build (and install/output) directory.
+# These are the CMake-generated artifacts shown in the screenshot.
+CLEANUP_ITEMS=(
+  "CMakeFiles"
+  "ssl"
+  "Testing"
+  "third_party"
+  "build.ninja"
+  "CMakeCache.txt"
+  "cmake_install.cmake"
+  "CTestTestfile.cmake"
+  "DartConfiguration.tcl"
+)
+
+cleanup_dir() {
+  local target_dir="$1"
+  if [ -d "$target_dir" ]; then
+    echo "Cleaning up: $target_dir"
+    for item in "${CLEANUP_ITEMS[@]}"; do
+      if [ -e "$target_dir/$item" ]; then
+        echo "  Removing $item"
+        rm -rf "$target_dir/$item"
+      fi
+    done
+  else
+    echo "Skipping (not found): $target_dir"
+  fi
+}
+
+echo "=============================="
+echo "Cleaning up build artifacts"
+echo "=============================="
+
+for ABI in "${ABIS[@]}"; do
+  cleanup_dir "$ROOT_DIR/build-$ABI"
+  cleanup_dir "$OUT_DIR/$ABI"
 done
 
 echo "All builds completed!"
