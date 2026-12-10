@@ -420,7 +420,7 @@ bool parseRequest(const std::string &raw, Request &out, std::string *errorMsg) {
     if (out.authAction.empty())
       out.authAction = "unlock";
     out.authSecret = get("auth_secret");
-    if (out.authSecret.empty()) {
+    if (out.authAction != "resume" && out.authSecret.empty()) {
       if (errorMsg)
         *errorMsg = "Missing 'auth_secret' field";
       return false;

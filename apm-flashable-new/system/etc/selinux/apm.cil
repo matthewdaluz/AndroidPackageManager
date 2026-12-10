@@ -193,6 +193,17 @@
 (allow apmd proc_net (dir (search open read getattr)))
 (allow apmd proc_net (file (open read getattr)))
 
+; Match the socket peer's login session using its session leader's proc inode.
+(allow apmd shell (process (getsession)))
+(allow apmd su (process (getsession)))
+(allow apmd shell (dir (getattr)))
+(allow apmd su (dir (getattr)))
+(allow su shell (process (getsession)))
+(allow su self (process (getsession)))
+(allow su proc (dir (search)))
+(allow su shell (dir (getattr)))
+(allow su self (dir (getattr)))
+
 (allow amsd proc (dir (search open read getattr)))
 (allow amsd proc (file (open read getattr)))
 (allow amsd proc_net (dir (search open read getattr)))

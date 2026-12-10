@@ -40,7 +40,7 @@ on post-fs-data
 service apmd /system/bin/apmd
     class core
     user root
-    group root system inet shell
+    group root system inet shell readproc
     # Compatibility mode: keep su domain unless custom policy merge is guaranteed.
     seclabel u:r:su:s0
     capabilities SYS_ADMIN NET_ADMIN NET_RAW DAC_OVERRIDE DAC_READ_SEARCH CHOWN FOWNER SETUID SETGID

@@ -61,7 +61,8 @@ public:
                             std::string *errorMsg = nullptr);
 
   bool validateSessionToken(const std::string &token,
-                            std::string *errorMsg = nullptr);
+                            std::string *errorMsg = nullptr,
+                            bool refreshExpiry = true);
 
 private:
   struct StoredQuestion {

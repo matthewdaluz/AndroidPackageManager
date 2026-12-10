@@ -902,21 +902,6 @@ static bool writeLogRange(const std::string &path, off_t offset, off_t size,
 
 using SecurityQaList = std::vector<std::pair<std::string, std::string>>;
 
-static bool loadActiveSessionToken(std::string &tokenOut, bool &hadSession) {
-  hadSession = false;
-  apm::security::SessionState state;
-  if (!apm::security::loadSession(state, nullptr))
-    return false;
-
-  hadSession = true;
-  if (apm::security::isSessionExpired(state,
-                                      apm::security::currentUnixSeconds()))
-    return false;
-
-  tokenOut = state.token;
-  return true;
-}
-
 static bool promptForSecret(const std::string &prompt, std::string &secretOut) {
   std::cout << prompt << std::flush;
   if (!std::getline(std::cin, secretOut))
@@ -1012,26 +997,25 @@ static bool requestSessionUnlock(const std::string &action,
     std::cout << resp.message << "\n";
 
   auto itToken = resp.rawFields.find("session_token");
-  if (itToken != resp.rawFields.end()) {
+  if (itToken != resp.rawFields.end() && !itToken->second.empty()) {
     sessionTokenOut = itToken->second;
     return true;
   }
 
-  bool hadSession = false;
-  if (loadActiveSessionToken(sessionTokenOut, hadSession))
-    return true;
-
-  std::cerr << "Authentication succeeded but no active session token was found."
-            << "\n";
+  const std::string message = "Authentication succeeded without a session token";
+  if (failureMessageOut)
+    *failureMessageOut = message;
+  if (printFailure)
+    std::cerr << message << "\n";
   return false;
 }
 
 static bool ensureAuthenticatedSession(std::string &sessionTokenOut) {
-  bool hadSession = false;
-  if (loadActiveSessionToken(sessionTokenOut, hadSession))
+  std::string authErr;
+  if (requestSessionUnlock("resume", "", {}, sessionTokenOut, &authErr, false))
     return true;
 
-  if (hadSession)
+  if (authErr == "Session expired")
     std::cout << "APM security session expired. Please re-authenticate.\n";
 
   std::string secret;
@@ -1040,7 +1024,6 @@ static bool ensureAuthenticatedSession(std::string &sessionTokenOut) {
     return false;
   }
 
-  std::string authErr;
   if (requestSessionUnlock("unlock", secret, SecurityQaList{}, sessionTokenOut,
                            &authErr, false)) {
     return true;

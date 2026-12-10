@@ -121,10 +121,11 @@ Session-required requests:
 
 ### Session Details
 
-- session file: `/data/apm/.security/session.bin`
+- daemon-private session file: `/data/apm/.security/session.bin`
 - expiry: `180` seconds
 - integrity: HMAC over `token|expiry`
 - HMAC material is derived from the master key
+- `apmd` resumes an unlock over IPC for the same peer UID and login session
 - successful privileged validation refreshes the rolling expiry window
 
 ## Repository Update Flow

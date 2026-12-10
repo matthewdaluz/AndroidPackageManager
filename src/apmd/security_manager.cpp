@@ -645,7 +645,8 @@ bool SecurityManager::authenticate(
 }
 
 bool SecurityManager::validateSessionToken(const std::string &token,
-                                           std::string *errorMsg) {
+                                           std::string *errorMsg,
+                                           bool refreshExpiry) {
   if (token.empty()) {
     if (errorMsg)
       *errorMsg = "Session token missing";
@@ -681,6 +682,9 @@ bool SecurityManager::validateSessionToken(const std::string &token,
       *errorMsg = "Session token mismatch";
     return false;
   }
+
+  if (!refreshExpiry)
+    return true;
 
   // Refresh the shared session so shell users keep a rolling unlock window.
   state.expiresAt = now + apm::security::SESSION_LIFETIME_SECONDS;

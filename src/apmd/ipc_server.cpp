@@ -83,6 +83,23 @@ bool isAbstractSocketName(const std::string &socketPath) {
   return !socketPath.empty() && socketPath.front() == '@';
 }
 
+int openPeerSessionLeader(int clientFd, uid_t &uid) {
+  struct ucred peer{};
+  socklen_t size = sizeof(peer);
+  if (::getsockopt(clientFd, SOL_SOCKET, SO_PEERCRED, &peer, &size) != 0 ||
+      peer.pid <= 0) {
+    return -1;
+  }
+
+  const pid_t sid = ::getsid(peer.pid);
+  if (sid <= 0)
+    return -1;
+
+  const std::string path = "/proc/" + std::to_string(sid);
+  uid = peer.uid;
+  return ::open(path.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC);
+}
+
 std::string parentDir(const std::string &path) {
   auto slash = path.find_last_of('/');
   if (slash == std::string::npos)
@@ -1325,9 +1342,37 @@ IpcServer::IpcServer(const std::string &socketPath,
 IpcServer::~IpcServer() {
   stop();
   waitForClients();
+  if (m_sessionLeaderFd >= 0)
+    ::close(m_sessionLeaderFd);
   if (!m_socketPath.empty()) {
     ::unlink(m_socketPath.c_str());
   }
+}
+
+void IpcServer::rememberSessionPeer(int clientFd, const std::string &token) {
+  if (m_sessionLeaderFd >= 0)
+    ::close(m_sessionLeaderFd);
+  m_sessionLeaderFd = openPeerSessionLeader(clientFd, m_sessionUid);
+  m_sessionToken = m_sessionLeaderFd >= 0 ? token : std::string{};
+}
+
+bool IpcServer::matchesSessionPeer(int clientFd) const {
+  if (m_sessionLeaderFd < 0)
+    return false;
+
+  uid_t uid = 0;
+  const int leaderFd = openPeerSessionLeader(clientFd, uid);
+  if (leaderFd < 0)
+    return false;
+
+  // Keeping the original proc inode open distinguishes reused session IDs.
+  struct stat original{}, current{};
+  const bool matches =
+      uid == m_sessionUid && ::fstat(m_sessionLeaderFd, &original) == 0 &&
+      ::fstat(leaderFd, &current) == 0 && original.st_dev == current.st_dev &&
+      original.st_ino == current.st_ino;
+  ::close(leaderFd);
+  return matches;
 }
 
 // Create/bind/listen on the configured UNIX domain socket. Removes stale
@@ -1630,6 +1675,18 @@ void IpcServer::handleClient(int clientFd) {
 
   case RequestType::Authenticate: {
     apm::logger::info("IpcServer: Authenticate request received");
+    if (req.authAction == "resume") {
+      resp.message = "Authentication required";
+      if (matchesSessionPeer(clientFd) &&
+          m_securityManager.validateSessionToken(m_sessionToken, &resp.message,
+                                                 false)) {
+        resp.success = true;
+        resp.message.clear();
+        resp.rawFields["session_token"] = m_sessionToken;
+      }
+      break;
+    }
+
     apm::security::SessionState session;
     std::string authErr;
     // Collect security questions/answers if setting a new secret
@@ -1662,6 +1719,7 @@ void IpcServer::handleClient(int clientFd) {
       break;
     }
 
+    rememberSessionPeer(clientFd, session.token);
     resp.success = true;
     resp.message = (req.authAction == "set")
                        ? "Password/PIN saved. Session active."
@@ -1757,6 +1815,7 @@ void IpcServer::handleClient(int clientFd) {
         break;
       }
 
+      rememberSessionPeer(clientFd, session.token);
       resp.success = true;
       resp.message = "Password/PIN reset. Session active.";
       resp.rawFields["session_token"] = session.token;

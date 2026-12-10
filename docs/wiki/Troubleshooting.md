@@ -13,9 +13,9 @@ Check:
 
 Check:
 
-- session lifetime is only `180` seconds
-- `/data/apm/.security/session.bin` exists and is readable
-- `/data/apm/.security/` still exists after resets or manual cleanup
+- the previous privileged command ran in the same shell session within `180` seconds
+- `apmd` has stayed running since authentication
+- `apmd` can access its private session file at `/data/apm/.security/session.bin`
 
 If setup was never completed, the first privileged command will ask you to create a password/PIN and exactly 3 security questions.
 

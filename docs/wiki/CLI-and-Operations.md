@@ -107,7 +107,9 @@ If no password/PIN exists yet, the first privileged command triggers setup and r
 - a password or PIN
 - exactly 3 security questions and answers
 
-Sessions expire after `180` seconds.
+Privileged commands in the same shell session reuse the unlock for up to
+`180` seconds of inactivity. A new shell session or an `apmd` restart requires
+authentication again.
 
 ## Common Operational Flows
 

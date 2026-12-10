@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <mutex>
 #include <string>
+#include <sys/types.h>
 
 namespace apm::ipc {
 
@@ -60,12 +61,17 @@ private:
   apm::ams::ModuleManager &m_moduleManager;
   apm::daemon::SecurityManager m_securityManager;
   std::mutex m_dispatchMutex;
+  int m_sessionLeaderFd = -1;
+  uid_t m_sessionUid = 0;
+  std::string m_sessionToken;
   std::mutex m_clientMutex;
   std::condition_variable m_clientCv;
   std::size_t m_activeClients = 0;
 
   bool startClientWorker(int clientFd);
   void waitForClients();
+  void rememberSessionPeer(int clientFd, const std::string &token);
+  bool matchesSessionPeer(int clientFd) const;
   void handleClient(int clientFd);
 };
 

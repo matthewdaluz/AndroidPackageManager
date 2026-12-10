@@ -176,7 +176,8 @@ Notes:
 - Initial setup requires exactly 3 security questions.
 - Password/PIN and security-question data are encrypted with AES-256-GCM.
 - User-secret derivation uses PBKDF2-HMAC-SHA256 with `200000` iterations.
-- Session tokens are HMAC-protected and expire after `180` seconds.
+- Privileged commands reuse the unlock from the same shell session for up to
+  `180` seconds of inactivity. The daemon keeps the HMAC-protected session file private.
 - Failed forgot-password answer verification triggers a `5` minute cooldown.
 
 ## Build Prerequisites
