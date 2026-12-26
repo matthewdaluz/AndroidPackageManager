@@ -186,7 +186,10 @@ apm module-enable example-module
 apm module-remove example-module
 ```
 
-`module-install` enables the module immediately and rebuilds overlays as part of the install.
+`module-install` shows installation steps and streams output from `install.sh` and
+`post-fs-data.sh` as they run. It enables the module immediately and rebuilds
+overlays during installation. The live log ends with the install result.
+Use `apm log example-module` to follow later output from the background `service.sh`.
 
 ### Install APKs
 

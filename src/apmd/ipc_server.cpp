@@ -1312,7 +1312,7 @@ static bool writeAll(int fd, const char *data, std::size_t len,
   return true;
 }
 
-void sendResponseMessage(int clientFd, Response resp,
+bool sendResponseMessage(int clientFd, Response resp,
                          bool suppressLogging = false) {
   if (resp.status == ResponseStatus::Unknown) {
     resp.status = resp.success ? ResponseStatus::Ok : ResponseStatus::Error;
@@ -1329,7 +1329,9 @@ void sendResponseMessage(int clientFd, Response resp,
   if (!writeAll(clientFd, wire.data(), wire.size(), &err)) {
     apm::logger::warn("IpcServer::sendResponseMessage: " + err);
     ::shutdown(clientFd, SHUT_RDWR);
+    return false;
   }
+  return true;
 }
 
 } // namespace
@@ -2227,8 +2229,19 @@ void IpcServer::handleClient(int clientFd) {
       break;
     }
 
+    bool connected = true;
+    auto streamLog = [&](const std::string &chunk) {
+      if (!connected)
+        return;
+      Response event;
+      event.id = req.id;
+      event.status = ResponseStatus::Progress;
+      event.rawFields = {{"event", "module-install-log"}, {"log_chunk", chunk}};
+      connected = sendResponseMessage(clientFd, event, true);
+    };
+
     apm::ams::ModuleOperationResult result;
-    if (!m_moduleManager.installFromZip(req.modulePath, result)) {
+    if (!m_moduleManager.installFromZip(req.modulePath, result, streamLog)) {
       resp.success = false;
       resp.message =
           result.message.empty() ? "Module install failed" : result.message;

@@ -32,6 +32,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -39,6 +40,8 @@
 #include <vector>
 
 namespace apm::ams {
+
+using ModuleInstallLog = std::function<void(const std::string &chunk)>;
 
 struct ModuleOperationResult {
   bool ok = false;
@@ -56,7 +59,8 @@ public:
   ModuleManager();
   ~ModuleManager();
 
-  bool installFromZip(const std::string &zipPath, ModuleOperationResult &out);
+  bool installFromZip(const std::string &zipPath, ModuleOperationResult &out,
+                      const ModuleInstallLog &log = {});
   bool enableModule(const std::string &name, ModuleOperationResult &out);
   bool disableModule(const std::string &name, ModuleOperationResult &out);
   bool removeModule(const std::string &name, ModuleOperationResult &out);
@@ -93,11 +97,13 @@ private:
                              std::string *errorMsg);
   bool rebuildOverlays(std::string *errorMsg);
   bool runLifecycleScripts(const ModuleInfo &info, const std::string &moduleDir,
-                           bool isStartup) const;
+                           const ModuleInstallLog &log = {}) const;
   bool runScript(const std::string &path, const std::string &moduleName,
-                 bool background, bool requireExists = false,
+                 bool background, const ModuleInstallLog &log,
+                 bool requireExists = false,
                  std::string *errorMsg = nullptr) const;
-  void logModuleEvent(const std::string &name, const std::string &message) const;
+  void logModuleEvent(const std::string &name, const std::string &message,
+                      const ModuleInstallLog &log = {}) const;
 
   bool extractZip(const std::string &zipPath, const std::string &dest,
                   std::string *errorMsg) const;

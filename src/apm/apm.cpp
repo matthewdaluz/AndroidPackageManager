@@ -1481,7 +1481,7 @@ void printUsage() {
       << "  forgot-password             Recover access with security "
          "questions\n"
       << "  module-list                 List installed AMS modules\n"
-      << "  module-install <zip>        Install an AMS module from a ZIP\n"
+      << "  module-install <zip>        Install an AMS module with live logs\n"
       << "  module-enable <name>        Enable an installed AMS module\n"
       << "  module-disable <name>       Disable an AMS module\n"
       << "  module-remove <name>        Remove an AMS module\n"
@@ -2536,10 +2536,20 @@ int cmdModuleInstall(const std::string &sessionToken,
   req.rawFields["module_path"] = zipPath;
   attachSession(req, sessionToken);
 
+  auto printLog = [&](const apm::ipc::Response &progress) {
+    const auto event = progress.rawFields.find("event");
+    if (progress.id != req.id || event == progress.rawFields.end() ||
+        event->second != "module-install-log")
+      return;
+    const auto chunk = progress.rawFields.find("log_chunk");
+    if (chunk != progress.rawFields.end())
+      std::cout << chunk->second << std::flush;
+  };
+
   apm::ipc::Response resp;
   std::string err;
 
-  if (!apm::ipc::sendRequestAuto(req, resp, &err)) {
+  if (!apm::ipc::sendRequestAuto(req, resp, &err, printLog)) {
     std::cerr << "Error: " << err << "\n";
     return 1;
   }

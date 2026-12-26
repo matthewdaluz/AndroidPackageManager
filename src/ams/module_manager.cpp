@@ -41,7 +41,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
+#include <future>
 #include <limits.h>
 #include <map>
 #include <mutex>
@@ -50,6 +52,7 @@
 #include <string>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <system_error>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -1105,6 +1108,72 @@ bool applyBindMountBackendForTarget(const OverlayTarget &target,
 
 namespace apm::ams {
 
+static std::string formatModuleEvent(const std::string &message) {
+  return "[" + makeIsoTimestamp() + "] " + message + "\n";
+}
+
+static void reportInstallStage(const ModuleInstallLog &log,
+                               const std::string &message) {
+  if (log)
+    log(formatModuleEvent(message));
+}
+
+// Follow only new output, keeping the shell's normal log redirection. A hook
+// can leave background processes writing to the log after the shell exits.
+static int runWithLiveLog(const std::string &command,
+                          const std::string &logPath,
+                          const ModuleInstallLog &log) {
+  const int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+  const int fd = ::open(logPath.c_str(), flags);
+  if (fd < 0)
+    return ::system(command.c_str());
+
+  struct stat st{};
+  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    ::close(fd);
+    return ::system(command.c_str());
+  }
+
+  off_t offset = st.st_size;
+  bool needsNewline = false;
+  auto drain = [&]() {
+    if (::fstat(fd, &st) != 0)
+      return;
+    const off_t end = st.st_size;
+    if (end < offset)
+      offset = 0;
+    while (offset < end) {
+      char buf[4096];
+      const auto size = std::min<off_t>(sizeof(buf), end - offset);
+      const ssize_t n = ::pread(fd, buf, size, offset);
+      if (n < 0 && errno == EINTR)
+        continue;
+      if (n <= 0)
+        break;
+      offset += n;
+      log(std::string(buf, n));
+      needsNewline = buf[n - 1] != '\n';
+    }
+  };
+
+  std::future<int> script;
+  try {
+    script = std::async(std::launch::async, ::system, command.c_str());
+  } catch (const std::system_error &) {
+    ::close(fd);
+    return ::system(command.c_str());
+  }
+  while (script.wait_for(std::chrono::milliseconds(100)) ==
+         std::future_status::timeout)
+    drain();
+  const int rc = script.get();
+  drain();
+  ::close(fd);
+  if (needsNewline)
+    log("\n");
+  return rc;
+}
+
 ModuleManager::ModuleManager()
     : modulesRoot_(apm::config::getModulesDir()),
       logsRoot_(apm::config::getModuleLogsDir()) {
@@ -1156,16 +1225,19 @@ std::string ModuleManager::makeTempDir(const std::string &tag) const {
 }
 
 void ModuleManager::logModuleEvent(const std::string &name,
-                                   const std::string &message) const {
+                                   const std::string &message,
+                                   const ModuleInstallLog &log) const {
   apm::fs::createDirs(logsRoot_);
-  std::ostringstream line;
-  line << "[" << makeIsoTimestamp() << "] " << message << "\n";
-  apm::fs::appendFile(moduleLogPath(name), line.str());
+  const std::string line = formatModuleEvent(message);
+  apm::fs::appendFile(moduleLogPath(name), line);
   apm::logger::info("AMS(" + name + "): " + message);
+  if (log)
+    log(line);
 }
 
 bool ModuleManager::installFromZip(const std::string &zipPath,
-                                   ModuleOperationResult &out) {
+                                   ModuleOperationResult &out,
+                                   const ModuleInstallLog &log) {
   out = ModuleOperationResult{};
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (zipPath.empty()) {
@@ -1184,10 +1256,12 @@ bool ModuleManager::installFromZip(const std::string &zipPath,
   }
   ScopedTempDir cleanupTemp(tempDir);
 
+  reportInstallStage(log, "Extracting " + zipPath);
   if (!extractZip(zipPath, tempDir, &out.message)) {
     return false;
   }
 
+  reportInstallStage(log, "Checking module-info.json and overlay directory");
   std::string moduleRoot = tempDir;
   std::string infoPath = apm::fs::joinPath(moduleRoot, "module-info.json");
   if (!isRegularFile(infoPath)) {
@@ -1215,6 +1289,7 @@ bool ModuleManager::installFromZip(const std::string &zipPath,
     return false;
   }
 
+  reportInstallStage(log, "Installing module '" + info.name + "'");
   std::string finalPath = modulePath(info.name);
   apm::fs::removeDirRecursive(finalPath);
 
@@ -1246,15 +1321,16 @@ bool ModuleManager::installFromZip(const std::string &zipPath,
     return false;
   }
 
-  logModuleEvent(info.name, "Installed module from " + zipPath);
+  logModuleEvent(info.name, "Installed module from " + zipPath, log);
 
   if (info.runInstallSh) {
     const std::string installScript = apm::fs::joinPath(finalPath, "install.sh");
     std::string installErr;
-    if (!runScript(installScript, info.name, false, true, &installErr)) {
+    if (!runScript(installScript, info.name, false, log, true, &installErr)) {
       const std::string scriptFailure =
           installErr.empty() ? "install.sh failed during module install"
                              : installErr;
+      reportInstallStage(log, "Rolling back module '" + info.name + "'");
       const bool removedModule = apm::fs::removeDirRecursive(finalPath);
       const bool removedLog = apm::fs::removeFile(moduleLogPath(info.name));
 
@@ -1278,6 +1354,7 @@ bool ModuleManager::installFromZip(const std::string &zipPath,
     }
   }
 
+  reportInstallStage(log, "Rebuilding overlays");
   if (!applyEnabledModules(&err)) {
     state.lastError = err;
     writeState(finalPath, state, nullptr);
@@ -1285,7 +1362,7 @@ bool ModuleManager::installFromZip(const std::string &zipPath,
     return false;
   }
 
-  runLifecycleScripts(info, finalPath, false);
+  runLifecycleScripts(info, finalPath, log);
 
   out.ok = true;
   out.message = "Installed module '" + info.name + "'";
@@ -1356,7 +1433,7 @@ bool ModuleManager::enableModule(const std::string &name,
     return false;
   }
 
-  runLifecycleScripts(info, dir, false);
+  runLifecycleScripts(info, dir);
 
   out.ok = true;
   out.message = "Module enabled";
@@ -1632,13 +1709,13 @@ bool ModuleManager::rebuildOverlays(std::string *errorMsg) {
 }
 
 bool ModuleManager::runScript(const std::string &path,
-                              const std::string &moduleName,
-                              bool background, bool requireExists,
+                              const std::string &moduleName, bool background,
+                              const ModuleInstallLog &log, bool requireExists,
                               std::string *errorMsg) const {
   if (!isRegularFile(path)) {
     if (requireExists) {
       std::string msg = "Required script missing: " + path;
-      logModuleEvent(moduleName, msg);
+      logModuleEvent(moduleName, msg, log);
       if (errorMsg)
         *errorMsg = msg;
       return false;
@@ -1658,7 +1735,9 @@ bool ModuleManager::runScript(const std::string &path,
                        moduleName + "' cmd='" + cmd.str() + "'");
   }
 
-  int rc = ::system(cmd.str().c_str());
+  reportInstallStage(log, (background ? "Starting " : "Running ") + path);
+  const int rc = log && !background ? runWithLiveLog(cmd.str(), logPath, log)
+                                    : ::system(cmd.str().c_str());
   if (apm::logger::isDebugEnabled()) {
     apm::logger::debug(std::string(kLogFileTag) +
                        ": runScript result module='" + moduleName +
@@ -1666,14 +1745,15 @@ bool ModuleManager::runScript(const std::string &path,
   }
   if (rc != 0) {
     std::string msg = "Script failed: " + path + " (rc=" + std::to_string(rc) + ")";
-    logModuleEvent(moduleName, msg);
+    logModuleEvent(moduleName, msg, log);
     if (errorMsg)
       *errorMsg = msg;
     return false;
   }
 
-  logModuleEvent(moduleName, std::string("Executed script: ") + path +
-                                 (background ? " (background)" : ""));
+  logModuleEvent(
+      moduleName,
+      "Executed script: " + path + (background ? " (background)" : ""), log);
   if (errorMsg)
     errorMsg->clear();
   return true;
@@ -1681,16 +1761,15 @@ bool ModuleManager::runScript(const std::string &path,
 
 bool ModuleManager::runLifecycleScripts(const ModuleInfo &info,
                                         const std::string &moduleDir,
-                                        bool isStartup) const {
-  (void)isStartup;
+                                        const ModuleInstallLog &log) const {
   bool ok = true;
   if (info.runPostFsData) {
     std::string script = apm::fs::joinPath(moduleDir, "post-fs-data.sh");
-    ok &= runScript(script, info.name, false);
+    ok &= runScript(script, info.name, false, log);
   }
   if (info.runService) {
     std::string script = apm::fs::joinPath(moduleDir, "service.sh");
-    ok &= runScript(script, info.name, true);
+    ok &= runScript(script, info.name, true, log);
   }
   return ok;
 }
@@ -1710,7 +1789,7 @@ void ModuleManager::startEnabledModules() {
       continue;
     if (!state.enabled)
       continue;
-    runLifecycleScripts(info, modulePath(name), true);
+    runLifecycleScripts(info, modulePath(name));
   }
 }
 

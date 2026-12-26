@@ -168,7 +168,9 @@ parseKeyValueLines(const std::string &raw, std::string *errorMsg) {
     std::string value = line.substr(pos + 1);
 
     trim(key);
-    trim(value);
+    // A log chunk can start or end in the middle of an indented line.
+    if (key != "log_chunk")
+      trim(value);
     value = unescapeFieldValue(value);
 
     if (key.empty()) {
