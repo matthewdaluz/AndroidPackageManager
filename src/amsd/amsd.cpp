@@ -259,12 +259,11 @@ int main(int argc, char **argv) {
     // Policy changes are boot-only. A service restart can see overlays
     // already mounted over the ROM's compiler or policy files.
     std::string ready;
-    if (!emulatorMode &&
-        (!readSystemProperty("amsd.ready", &ready) || ready != "1"))
-      moduleManager.loadBootPolicies();
-
+    const bool firstBootPass = !emulatorMode &&
+        (!readSystemProperty("amsd.ready", &ready) || ready != "1");
     std::string overlayErr;
-    overlaysOk = moduleManager.applyEnabledModules(&overlayErr);
+    overlaysOk = firstBootPass ? moduleManager.applyBootModules(&overlayErr)
+                               : moduleManager.applyEnabledModules(&overlayErr);
     if (!overlaysOk && !overlayErr.empty()) {
       apm::logger::error("amsd: failed to apply overlays: " + overlayErr);
     }

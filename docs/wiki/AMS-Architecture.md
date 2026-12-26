@@ -146,9 +146,17 @@ Scripts run through `/system/bin/sh` and append output to the module log.
 During normal Android startup, `amsd` collects [module CIL and file contexts](AMS-Module-Development.md#selinux-at-boot)
 from enabled modules in name order. It invokes the ROM's `secilc` once with the
 platform, vendor mappings, applicable partition policies and module fragments.
-It writes a successfully compiled binary to selinuxfs in one operation. With
-no CIL fragments it leaves the live policy untouched. Compiler failures, timeouts
-and kernel denials are logged and leave the affected modules inactive.
+Each write to selinuxfs supplies the complete compiled binary. With no CIL
+fragments AMS leaves the live policy untouched. A compiler failure, timeout
+or initial kernel denial leaves the affected modules inactive.
+
+Android's service manager can cache Binder service labels before AMS mounts
+the overlays. After a successful policy load, AMS compares the platform,
+vendor and product Binder service tables before and after the initial mount
+pass. If their contents changed, it reloads the same compiled binary once
+to trigger a label refresh before startup hooks run. The daemon releases the
+binary after this pass. A failed refresh is logged and prevents the initial
+startup hooks from running.
 
 A successful activation writes the kernel boot ID to `.ams-policy-boot` in that
 module's directory. Both daemons check it before mounting the module or running

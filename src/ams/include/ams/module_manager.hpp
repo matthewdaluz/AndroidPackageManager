@@ -67,7 +67,7 @@ public:
   bool removeModule(const std::string &name, ModuleOperationResult &out);
 
   // Called during daemon start to ensure overlays/scripts are applied.
-  void loadBootPolicies();
+  bool applyBootModules(std::string *errorMsg = nullptr);
   bool applyEnabledModules(std::string *errorMsg = nullptr);
   void startEnabledModules();
   bool listModules(std::vector<ModuleStatusEntry> &out,

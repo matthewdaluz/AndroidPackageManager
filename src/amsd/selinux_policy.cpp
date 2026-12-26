@@ -8,12 +8,14 @@
 #include <chrono>
 #include <cstring>
 #include <fcntl.h>
+#include <map>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 
 namespace apm::ams {
 namespace {
@@ -141,11 +143,42 @@ bool runCompiler(std::vector<std::string> &args, int diagnostics,
   return false;
 }
 
-bool compileAndLoadPolicy(const std::vector<std::string> &fragments,
-                          std::string &error) {
+// Retain the exact compiler output only through the initial overlay pass.
+// Never read compiler inputs or run secilc again through module mounts.
+struct BootPolicy {
+  void *data = MAP_FAILED;
+  size_t size = 0;
+  BootPolicy() = default;
+  BootPolicy(const BootPolicy &) = delete;
+  BootPolicy &operator=(const BootPolicy &) = delete;
+
+  ~BootPolicy() {
+    if (data != MAP_FAILED)
+      ::munmap(data, size);
+  }
+
+  bool load(std::string &error) const {
+    error.clear();
+    int fd = ::open("/sys/fs/selinux/load", O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) {
+      error = std::string("Cannot open SELinux policy loader: ") +
+              std::strerror(errno);
+      return false;
+    }
+    // selinuxfs expects the complete binary in a single write.
+    const auto written = ::write(fd, data, size);
+    if (written < 0)
+      error = std::string("Cannot load SELinux policy: ") + std::strerror(errno);
+    else if (static_cast<size_t>(written) != size)
+      error = "Incomplete SELinux policy write";
+    ::close(fd);
+    return error.empty();
+  }
+};
+
+bool compilePolicy(const std::vector<std::string> &fragments, BootPolicy &policy,
+                   std::string &error) {
   error.clear();
-  if (fragments.empty())
-    return true;
   std::vector<std::string> args;
   if (!compilerArgs(args, error))
     return false;
@@ -169,37 +202,43 @@ bool compileAndLoadPolicy(const std::vector<std::string> &fragments,
   if (!runCompiler(args, diagnostics.fd, error))
     return false;
 
-  // selinuxfs expects the entire binary in one write. Never stream a
-  // partially compiled policy into the live kernel.
   struct stat st{};
   if (::fstat(output.fd, &st) != 0 || st.st_size <= 0 ||
       st.st_size > 64 * 1024 * 1024) {
     error = "Invalid compiled SELinux policy size";
     return false;
   }
-  void *data =
-      ::mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, output.fd, 0);
-  if (data == MAP_FAILED) {
+  policy.size = static_cast<size_t>(st.st_size);
+  policy.data =
+      ::mmap(nullptr, policy.size, PROT_READ, MAP_PRIVATE, output.fd, 0);
+  if (policy.data == MAP_FAILED) {
     error = std::string("Cannot map compiled policy: ") + std::strerror(errno);
     return false;
   }
-  int fd = ::open("/sys/fs/selinux/load", O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
-  const auto written = fd < 0 ? -1 : ::write(fd, data, st.st_size);
-  if (written < 0)
-    error = std::string("Cannot load SELinux policy: ") + std::strerror(errno);
-  else if (written != st.st_size)
-    error = "Incomplete SELinux policy write";
-  if (fd >= 0)
-    ::close(fd);
-  ::munmap(data, st.st_size);
-  return error.empty();
+  return true;
+}
+
+// Only the Binder service tables in AMS mount targets affect this cache.
+using ServiceTables = std::map<std::string, std::string>;
+ServiceTables serviceTables() {
+  ServiceTables files;
+  for (const auto *path : {"/system/etc/selinux/plat_service_contexts",
+                           "/vendor/etc/selinux/vendor_service_contexts",
+                           "/product/etc/selinux/product_service_contexts"}) {
+    struct stat st{};
+    std::string contents;
+    if (::lstat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+        fs::readFile(path, contents))
+      files.emplace(path, std::move(contents));
+  }
+  return files;
 }
 
 } // namespace
 
-void ModuleManager::loadBootPolicies() {
+bool ModuleManager::applyBootModules(std::string *errorMsg) {
   if (config::isEmulatorMode())
-    return;
+    return applyEnabledModules(errorMsg);
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   std::vector<std::string> fragments, modules;
   for (const auto &name : fs::listDir(modulesRoot_)) {
@@ -235,13 +274,16 @@ void ModuleManager::loadBootPolicies() {
 
   // One compilation allows cross-fragment references and prevents a later
   // module from replacing the policy loaded for an earlier one.
+  if (fragments.empty())
+    return applyEnabledModules(errorMsg);
   std::string error;
-  if (!compileAndLoadPolicy(fragments, error)) {
+  BootPolicy binary;
+  if (!compilePolicy(fragments, binary, error) || !binary.load(error)) {
     logger::error("AMS: " + error);
     for (const auto &name : modules)
       logModuleEvent(name,
                      "SELinux policy load failed, skipping module: " + error);
-    return;
+    return applyEnabledModules(errorMsg);
   }
   for (const auto &name : modules) {
     if (markPolicyReady(modulePath(name)))
@@ -249,6 +291,22 @@ void ModuleManager::loadBootPolicies() {
     else
       logModuleEvent(name, "Failed to record SELinux policy readiness");
   }
+
+  // servicemanager may already have cached the old service names in response
+  // to the first policy load. Signal the change once the new tables are visible,
+  // before any module starts services. Keep unrelated boots single-load.
+  const auto before = serviceTables();
+  if (!applyEnabledModules(errorMsg))
+    return false;
+  if (before != serviceTables()) {
+    if (!binary.load(error)) {
+      if (errorMsg)
+        *errorMsg = "Cannot refresh Binder service contexts: " + error;
+      return false;
+    }
+    logger::info("AMS: refreshed Binder service contexts after mounting overlays");
+  }
+  return true;
 }
 
 } // namespace apm::ams

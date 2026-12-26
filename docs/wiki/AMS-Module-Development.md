@@ -133,6 +133,14 @@ any runtime-only changes made by other tools. AMS leaves enforcement mode alone.
 Keep the installed module directory, metadata, and SELinux inputs root-owned and
 protected from non-root writes. Symlinks are rejected for policy inputs.
 
+If a module adds a Binder service, declare its type in CIL and preserve all
+existing entries when staging a copy of the appropriate service table, such
+as `overlay/vendor/etc/selinux/vendor_service_contexts`. Make the copy readable
+by Android's service manager and preserve its SELinux label. On initial boot
+with module CIL, AMS [refreshes Binder labels](AMS-Architecture.md#module-selinux-policy)
+after mounting changed service tables. A service that started earlier may
+still need to reopen its own configuration.
+
 Reboot after installing or enabling a policy module. Its startup hooks and
 overlays wait for successful activation. The install hook still runs at install
 time. Disabling or removing a module removes its overlays immediately. Reboot to
