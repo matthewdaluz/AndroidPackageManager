@@ -17,6 +17,8 @@ Optional contents:
 overlay/system/
 overlay/vendor/
 overlay/product/
+selinux/policy.cil
+selinux/file_contexts
 install.sh
 post-fs-data.sh
 service.sh
@@ -93,6 +95,54 @@ example-fonts/
         MyFont.ttf
 ```
 
+## SELinux at boot
+
+On Android, add a `selinux/` directory beside `module-info.json`. AMS reads
+non-hidden `*.cil` files and an optional text `file_contexts` directly in
+that directory. Supply at least one of these files. No metadata switch or
+Magisk installation is required. A policy-only module can set `"mount": false`
+and keep an empty `overlay/` directory.
+
+For example, to label `overlay/system/etc/example.conf`, declare a file type in
+`selinux/policy.cil` and add only the access rules the intended reader needs.
+
+```lisp
+(type ams_example_file)
+(roletype object_r ams_example_file)
+(typeattributeset file_type (ams_example_file))
+```
+
+Put the mapping in `selinux/file_contexts`.
+
+```text
+/system/etc/example\.conf -- u:object_r:ams_example_file:s0
+```
+
+Use Android paths under `/system`, `/vendor` or `/product`. AMS uses libselinux
+to match paths and file types. A module can label only its own staged entries.
+If two modules supply the same entry, the last layer in module name order wins.
+Unmatched entries keep AMS's usual base or partition label. You can supply
+`file_contexts` alone when the required types already exist. AMS does not edit
+the ROM's global context databases.
+
+**Only install trusted policies.** CIL affects the entire device. The ROM must
+provide split policy sources and `/system/bin/secilc`, and allow the daemon to
+reload SELinux policy. AMS compiles one policy from the ROM sources and all
+enabled module fragments. A successful load replaces the live policy, including
+any runtime-only changes made by other tools. AMS leaves enforcement mode alone.
+Keep the installed module directory, metadata, and SELinux inputs root-owned and
+protected from non-root writes. Symlinks are rejected for policy inputs.
+
+Reboot after installing or enabling a policy module. Its startup hooks and
+overlays wait for successful activation. The install hook still runs at install
+time. Disabling or removing a module removes its overlays immediately. Reboot to
+drop its loaded rules.
+
+If compilation or loading fails, AMS skips all modules in that CIL batch and
+continues with unrelated modules. Check `apm log --ams` and
+`apm log --module <name>`, disable the failing module, then reboot. Safe mode
+skips the policy phase. The Linux emulator ignores module SELinux inputs.
+
 ## Packaging
 
 From inside the module root:
@@ -122,8 +172,8 @@ Important current behavior:
 
 - install writes `state.json` with `enabled=true`
 - overlays are rebuilt as part of install
-- successful install runs declared `post-fs-data.sh` and `service.sh` hooks immediately after the overlay rebuild
-- enabling a disabled module also rebuilds overlays and runs declared hooks
+- for modules without SELinux inputs, successful install runs declared `post-fs-data.sh` and `service.sh` hooks immediately after the overlay rebuild
+- enabling a disabled module rebuilds overlays and runs declared hooks once any required policy is active
 
 ## Script Hooks
 

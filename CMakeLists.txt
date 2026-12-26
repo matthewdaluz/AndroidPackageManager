@@ -424,6 +424,7 @@ set(APM_DAEMON_SOURCES
     src/core/security.cpp
     src/ams/module_info.cpp
     src/ams/module_manager.cpp
+    src/ams/selinux.cpp
     src/util/crypto/sha256.cpp
     src/util/crypto/md5.cpp
     src/util/crypto/gpg_verify.cpp
@@ -447,6 +448,7 @@ target_include_directories(apmd PRIVATE
 
 
 target_link_libraries(apmd PRIVATE
+    ${CMAKE_DL_LIBS}
     apm_archive_codecs
     CURL::libcurl
     ZLIB::ZLIB
@@ -456,6 +458,7 @@ target_link_libraries(apmd PRIVATE
 
 set(AMSD_DAEMON_SOURCES
     src/amsd/amsd.cpp
+    src/amsd/selinux_policy.cpp
     src/amsd/ipc_server.cpp
     src/amsd/request_dispatcher.cpp
     src/amsd/security_manager.cpp
@@ -466,6 +469,7 @@ set(AMSD_DAEMON_SOURCES
     src/core/security.cpp
     src/ams/module_info.cpp
     src/ams/module_manager.cpp
+    src/ams/selinux.cpp
     src/util/fs.cpp
 )
 
@@ -481,6 +485,7 @@ target_include_directories(amsd PRIVATE
 )
 
 target_link_libraries(amsd PRIVATE
+    ${CMAKE_DL_LIBS}
     ${OPENSSL_CRYPTO_LIBRARY}
 )
 

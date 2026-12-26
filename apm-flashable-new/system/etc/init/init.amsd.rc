@@ -2,9 +2,10 @@
 # Starts early so overlay state is ready before apmd starts.
 
 on post-fs-data
-    mkdir /data/ams 0775 root shell
+    # Only root may replace boot policy inputs or their parents.
+    mkdir /data/ams 0755 root root
     mkdir /data/ams/logs 0775 root shell
-    mkdir /data/ams/modules 0775 root shell
+    mkdir /data/ams/modules 0755 root root
     mkdir /data/ams/.runtime 0700 root root
     mkdir /data/ams/.runtime/upper 0700 root root
     mkdir /data/ams/.runtime/work 0700 root root

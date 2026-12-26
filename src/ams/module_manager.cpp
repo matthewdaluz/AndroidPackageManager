@@ -52,6 +52,7 @@
 #include <string>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <system_error>
 #include <thread>
 #include <unistd.h>
@@ -59,6 +60,8 @@
 #include <vector>
 
 namespace {
+
+using apm::ams::OverlayLayer;
 
 constexpr const char *kLogFileTag = "module_manager.cpp";
 std::atomic<bool> gSelinuxMountContextDisabled{false};
@@ -618,42 +621,55 @@ bool relabelPathFromReference(const std::string &path,
   return false;
 }
 
-void alignStagedTreeLabelsWithBase(const std::string &stagedRoot,
-                                   const std::string &baseRoot) {
-  if (!pathExistsNoFollow(stagedRoot))
-    return;
+bool alignStagedTreeLabels(const std::string &stagedRoot,
+                           const std::string &baseRoot,
+                           const OverlayTarget &target,
+                           const std::vector<OverlayLayer> &layers,
+                           std::string *errorMsg) {
+  auto pending = apm::fs::listDir(stagedRoot, true);
+  while (!pending.empty()) {
+    const auto relative = std::move(pending.back());
+    pending.pop_back();
+    const auto staged = apm::fs::joinPath(stagedRoot, relative);
+    struct stat st{};
+    if (::lstat(staged.c_str(), &st) != 0) {
+      if (errorMsg)
+        *errorMsg = "Cannot inspect staged path " + staged;
+      return false;
+    }
 
-  struct PendingPath {
-    std::string staged;
-    std::string base;
-  };
+    // The last layer supplying this entry wins. Match the logical Android
+    // path even when the active system mount is /system_root/system.
+    std::string label;
+    for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
+      if (!pathExistsNoFollow(apm::fs::joinPath(it->path, relative)))
+        continue;
+      if (it->contexts &&
+          !apm::ams::lookupFileContext(
+              it->contexts, apm::fs::joinPath(target.mountPoint, relative),
+              st.st_mode, label)) {
+        if (errorMsg)
+          *errorMsg = "SELinux context lookup failed for " + relative;
+        return false;
+      }
+      break;
+    }
+    if (label.empty()) {
+      relabelPathFromReference(staged, apm::fs::joinPath(baseRoot, relative));
+    } else if (::lsetxattr(staged.c_str(), "security.selinux", label.c_str(),
+                           label.size() + 1, 0) != 0) {
+      if (errorMsg)
+        *errorMsg = "Failed to label " + staged + " as " + label + ": " +
+                    std::strerror(errno);
+      return false;
+    }
 
-  std::vector<PendingPath> stack;
-  const auto rootChildren = apm::fs::listDir(stagedRoot, false);
-  for (const auto &name : rootChildren) {
-    stack.push_back(
-        {apm::fs::joinPath(stagedRoot, name), apm::fs::joinPath(baseRoot, name)});
-  }
-
-  while (!stack.empty()) {
-    PendingPath current = std::move(stack.back());
-    stack.pop_back();
-
-    relabelPathFromReference(current.staged, current.base);
-
-    struct stat stagedStat {};
-    if (::lstat(current.staged.c_str(), &stagedStat) != 0)
-      continue;
-    if (!S_ISDIR(stagedStat.st_mode))
-      continue;
-
-    const auto children = apm::fs::listDir(current.staged, false);
-    for (const auto &name : children) {
-      stack.push_back(
-          {apm::fs::joinPath(current.staged, name),
-           apm::fs::joinPath(current.base, name)});
+    if (S_ISDIR(st.st_mode)) {
+      for (const auto &child : apm::fs::listDir(staged, true))
+        pending.push_back(apm::fs::joinPath(relative, child));
     }
   }
+  return true;
 }
 
 std::string selinuxContextForTarget(const OverlayTarget &target) {
@@ -849,7 +865,7 @@ PathNodeKind pathNodeKindNoFollow(const std::string &path) {
   return PathNodeKind::Other;
 }
 
-bool mountBindBackendSubdirOverlay(const OverlayTarget &target,
+bool mountBindBackendSubdirOverlay(const std::string &mountContext,
                                    const std::string &stagedDir,
                                    const std::string &baseDir,
                                    const std::string &targetDir,
@@ -858,15 +874,15 @@ bool mountBindBackendSubdirOverlay(const OverlayTarget &target,
   const std::string lowerDir = stagedDir + ":" + baseDir;
   apm::logger::debug("AMS overlay: bind backend overlay target " + targetDir +
                      " lowerdir=" + lowerDir);
-  if (!mountOverlayReadOnlyCompat(targetDir, lowerDir,
-                                  selinuxContextForTarget(target), errorMsg)) {
+  if (!mountOverlayReadOnlyCompat(targetDir, lowerDir, mountContext,
+                                  errorMsg)) {
     return false;
   }
   mountedNow.push_back(targetDir);
   return true;
 }
 
-bool applyBindBackendRecursively(const OverlayTarget &target,
+bool applyBindBackendRecursively(const std::string &mountContext,
                                  const std::string &stagedDir,
                                  const std::string &baseDir,
                                  const std::string &targetDir,
@@ -927,8 +943,8 @@ bool applyBindBackendRecursively(const OverlayTarget &target,
   }
 
   if (needOverlayHere) {
-    return mountBindBackendSubdirOverlay(target, stagedDir, baseDir, targetDir,
-                                         mountedNow, errorMsg);
+    return mountBindBackendSubdirOverlay(mountContext, stagedDir, baseDir,
+                                         targetDir, mountedNow, errorMsg);
   }
 
   for (const auto &entry : entries) {
@@ -946,7 +962,7 @@ bool applyBindBackendRecursively(const OverlayTarget &target,
     }
 
     if (S_ISDIR(stagedStat.st_mode)) {
-      if (!applyBindBackendRecursively(target, stagedEntry, baseEntry,
+      if (!applyBindBackendRecursively(mountContext, stagedEntry, baseEntry,
                                        targetEntry, mountedNow, errorMsg)) {
         return false;
       }
@@ -969,7 +985,7 @@ bool applyBindBackendRecursively(const OverlayTarget &target,
 
 bool applyBindMountBackendForTarget(const OverlayTarget &target,
                                     const std::string &mountPoint,
-                                    const std::vector<std::string> &layers,
+                                    const std::vector<OverlayLayer> &layers,
                                     std::string *errorMsg) {
   std::string localErr;
   if (!unmountTrackedBindMounts(target, &localErr)) {
@@ -986,9 +1002,14 @@ bool applyBindMountBackendForTarget(const OverlayTarget &target,
 
   const std::string stagingRoot =
       "/mnt/ams-overlay-" + std::string(target.name);
-  if (!ensureTmpfsOverlayStagingRoot(stagingRoot,
-                                     selinuxContextForTarget(target),
-                                     &localErr)) {
+  // A context= mount masks per-inode labels on both tmpfs and overlayfs.
+  const bool perFile =
+      std::any_of(layers.begin(), layers.end(), [](const OverlayLayer &layer) {
+        return layer.contexts != nullptr;
+      });
+  const auto mountContext =
+      perFile ? std::string{} : selinuxContextForTarget(target);
+  if (!ensureTmpfsOverlayStagingRoot(stagingRoot, mountContext, &localErr)) {
     if (errorMsg)
       *errorMsg = localErr;
     return false;
@@ -1003,7 +1024,7 @@ bool applyBindMountBackendForTarget(const OverlayTarget &target,
   }
 
   for (const auto &layer : layers) {
-    if (!copyLayerIntoUpper(layer, stagedLayer, &localErr)) {
+    if (!copyLayerIntoUpper(layer.path, stagedLayer, &localErr)) {
       if (errorMsg)
         *errorMsg = "Failed to stage bind layer for " +
                     std::string(target.name) + ": " + localErr;
@@ -1013,7 +1034,10 @@ bool applyBindMountBackendForTarget(const OverlayTarget &target,
 
   const std::string baseTargetRoot = baseMirrorPath(target);
   relabelTreeForTarget(stagedLayer, selinuxContextForTarget(target));
-  alignStagedTreeLabelsWithBase(stagedLayer, baseTargetRoot);
+  const std::vector<OverlayLayer> noOverrides;
+  if (!alignStagedTreeLabels(stagedLayer, baseTargetRoot, target,
+                             perFile ? layers : noOverrides, errorMsg))
+    return false;
 
   std::vector<std::string> entries = apm::fs::listDir(stagedLayer, false);
   std::vector<std::string> mountedNow;
@@ -1050,8 +1074,8 @@ bool applyBindMountBackendForTarget(const OverlayTarget &target,
         return false;
       }
 
-      if (!applyBindBackendRecursively(target, stagedEntry, baseEntry, targetEntry,
-                                       mountedNow, &localErr)) {
+      if (!applyBindBackendRecursively(mountContext, stagedEntry, baseEntry,
+                                       targetEntry, mountedNow, &localErr)) {
         rollback();
         if (errorMsg)
           *errorMsg = localErr;
@@ -1079,8 +1103,9 @@ bool applyBindMountBackendForTarget(const OverlayTarget &target,
       continue;
     }
 
-    if (!mountBindBackendSubdirOverlay(target, stagedLayer, baseTargetRoot,
-                                       mountPoint, mountedNow, &localErr)) {
+    if (!mountBindBackendSubdirOverlay(mountContext, stagedLayer,
+                                       baseTargetRoot, mountPoint, mountedNow,
+                                       &localErr)) {
       rollback();
       if (errorMsg)
         *errorMsg = "Failed to mount fallback read-only overlay for " +
@@ -1269,7 +1294,8 @@ bool ModuleManager::installFromZip(const std::string &zipPath,
     if (entries.size() == 1) {
       std::string candidate = apm::fs::joinPath(tempDir, entries[0]);
       std::string nestedInfo = apm::fs::joinPath(candidate, "module-info.json");
-      if (apm::fs::isDirectory(candidate) && isRegularFile(nestedInfo)) {
+      if (pathNodeKindNoFollow(candidate) == PathNodeKind::Directory &&
+          isRegularFile(nestedInfo)) {
         moduleRoot = candidate;
         infoPath = nestedInfo;
       }
@@ -1286,6 +1312,12 @@ bool ModuleManager::installFromZip(const std::string &zipPath,
   std::string overlayRoot = apm::fs::joinPath(moduleRoot, "overlay");
   if (!apm::fs::isDirectory(overlayRoot)) {
     out.message = "Module overlay directory missing";
+    return false;
+  }
+
+  // An archive must never supply its own boot-time activation receipt.
+  if (!clearPolicyReady(moduleRoot)) {
+    out.message = "Failed to clear archived SELinux boot state";
     return false;
   }
 
@@ -1362,10 +1394,12 @@ bool ModuleManager::installFromZip(const std::string &zipPath,
     return false;
   }
 
-  runLifecycleScripts(info, finalPath, log);
-
   out.ok = true;
   out.message = "Installed module '" + info.name + "'";
+  if (policyReady(finalPath))
+    runLifecycleScripts(info, finalPath, log);
+  else
+    out.message += ". Reboot to activate SELinux policy and module";
   return true;
 }
 
@@ -1433,10 +1467,12 @@ bool ModuleManager::enableModule(const std::string &name,
     return false;
   }
 
-  runLifecycleScripts(info, dir);
-
   out.ok = true;
   out.message = "Module enabled";
+  if (policyReady(dir))
+    runLifecycleScripts(info, dir);
+  else
+    out.message += ". Reboot to activate SELinux policy and module";
   return true;
 }
 
@@ -1475,6 +1511,8 @@ bool ModuleManager::disableModule(const std::string &name,
 
   out.ok = true;
   out.message = "Module disabled";
+  if (hasModulePolicy(dir) && policyReady(dir))
+    out.message += ". Loaded SELinux rules remain until reboot";
   return true;
 }
 
@@ -1496,6 +1534,7 @@ bool ModuleManager::removeModule(const std::string &name,
   }
 
   std::string dir = modulePath(name);
+  const bool policyLoaded = hasModulePolicy(dir) && policyReady(dir);
   apm::fs::removeDirRecursive(dir);
   apm::fs::removeFile(moduleLogPath(name));
 
@@ -1505,6 +1544,8 @@ bool ModuleManager::removeModule(const std::string &name,
 
   out.ok = true;
   out.message = "Module removed";
+  if (policyLoaded)
+    out.message += ". Loaded SELinux rules remain until reboot";
   return true;
 }
 
@@ -1571,8 +1612,25 @@ ModuleManager::OverlayStacks ModuleManager::buildOverlayStacks() const {
     if (!loadModule(name, info, state, nullptr))
       continue;
 
-    if (!state.enabled || !info.mount)
+    if (!state.enabled || !info.mount || !policyReady(dir))
       continue;
+
+    FileContexts contexts;
+    if (hasModulePolicy(dir)) {
+      ModulePolicy policy;
+      std::string error;
+      if (!readModulePolicy(dir, policy, error)) {
+        apm::logger::error("AMS: " + error);
+        continue;
+      }
+      if (!policy.fileContexts.empty()) {
+        contexts = openFileContexts(policy.fileContexts);
+        if (!contexts) {
+          logModuleEvent(name, "Failed to read SELinux file_contexts");
+          continue;
+        }
+      }
+    }
 
     std::string overlayRoot = apm::fs::joinPath(dir, "overlay");
     if (!apm::fs::isDirectory(overlayRoot))
@@ -1582,7 +1640,7 @@ ModuleManager::OverlayStacks ModuleManager::buildOverlayStacks() const {
       std::string subdir =
           apm::fs::joinPath(overlayRoot, std::string(target.name));
       if (apm::fs::isDirectory(subdir)) {
-        stacks[target.name].push_back(subdir);
+        stacks[target.name].push_back({subdir, contexts});
       }
     }
   }
@@ -1590,9 +1648,9 @@ ModuleManager::OverlayStacks ModuleManager::buildOverlayStacks() const {
   return stacks;
 }
 
-bool ModuleManager::applyOverlayForTarget(std::size_t targetIndex,
-                                          const std::vector<std::string> &layers,
-                                          std::string *errorMsg) {
+bool ModuleManager::applyOverlayForTarget(
+    std::size_t targetIndex, const std::vector<OverlayLayer> &layers,
+    std::string *errorMsg) {
   std::lock_guard<std::recursive_mutex> lock(mutex_);
   if (targetIndex >= std::size(kOverlayTargets)) {
     if (errorMsg)
@@ -1682,7 +1740,7 @@ bool ModuleManager::rebuildOverlays(std::string *errorMsg) {
   std::string firstErr;
 
   for (std::size_t idx = 0; idx < std::size(kOverlayTargets); ++idx) {
-    std::vector<std::string> layers;
+    std::vector<OverlayLayer> layers;
     auto it = stacks.find(kOverlayTargets[idx].name);
     if (it != stacks.end())
       layers = it->second;
@@ -1787,7 +1845,7 @@ void ModuleManager::startEnabledModules() {
     ModuleState state;
     if (!loadModule(name, info, state, nullptr))
       continue;
-    if (!state.enabled)
+    if (!state.enabled || !policyReady(modulePath(name)))
       continue;
     runLifecycleScripts(info, modulePath(name));
   }
@@ -1854,7 +1912,7 @@ void ModuleManager::monitorPartitions() {
       if (!candidateMounted)
         continue;
 
-      std::vector<std::string> layers;
+      std::vector<OverlayLayer> layers;
       auto it = stacks.find(kOverlayTargets[idx].name);
       if (it != stacks.end())
         layers = it->second;

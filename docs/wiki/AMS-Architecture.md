@@ -80,7 +80,7 @@ Practical constraints:
 7. write `state.json` with `enabled=true`
 8. run `install.sh` if `install-sh: true`
 9. rebuild overlays immediately
-10. run `post-fs-data.sh` and `service.sh` if declared in metadata
+10. run declared startup hooks when the module is ready, deferring policy modules until boot
 
 If `install.sh` is required and fails, installation is rolled back:
 
@@ -93,7 +93,7 @@ If `install.sh` is required and fails, installation is rolled back:
 - enable:
   - update `state.json`
   - rebuild overlays
-  - run `post-fs-data.sh` and `service.sh` if declared in metadata
+  - run declared startup hooks when any required policy is ready
 - disable:
   - update `state.json`
   - rebuild overlays
@@ -141,6 +141,28 @@ Supported script hooks:
 
 Scripts run through `/system/bin/sh` and append output to the module log.
 
+## Module SELinux policy
+
+During normal Android startup, `amsd` collects [module CIL and file contexts](AMS-Module-Development.md#selinux-at-boot)
+from enabled modules in name order. It invokes the ROM's `secilc` once with the
+platform, vendor mappings, applicable partition policies and module fragments.
+It writes a successfully compiled binary to selinuxfs in one operation. With
+no CIL fragments it leaves the live policy untouched. Compiler failures, timeouts
+and kernel denials are logged and leave the affected modules inactive.
+
+A successful activation writes the kernel boot ID to `.ams-policy-boot` in that
+module's directory. Both daemons check it before mounting the module or running
+startup hooks. Install discards any marker in the ZIP. Overlay rebuilds, partition
+retries and service restarts after `amsd.ready=1` do not compile policy.
+
+When a target has module file contexts, AMS omits the mount-wide `context=`
+option on tmpfs and overlayfs so individual labels remain visible. Explicit
+matches take precedence over the usual base label on staged paths.
+
+Run `tests/ams_selinux_tests.sh` on Linux with `secilc`, libselinux development
+files and unprivileged user namespaces. The test uses a disposable filesystem
+with a regular file in place of the kernel policy loader.
+
 ## Safe Mode and Boot Tracking
 
 `amsd` tracks boot health with:
@@ -153,7 +175,7 @@ Current behavior:
 
 - increment the boot counter when `amsd` starts
 - if counter >= threshold, or the flag already exists, enter safe mode
-- in safe mode, overlays and startup scripts are skipped
+- in safe mode, policy loading, overlays and startup scripts are skipped
 - when `sys.boot_completed=1`, reset the counter
 - if safe mode was active, clear the safe mode flag so modules can retry next boot
 
@@ -166,12 +188,13 @@ At startup, `amsd`:
 1. waits for `/data`; emulator builds require `--emulator` and use emulator paths instead
 2. configures logging
 3. evaluates safe mode
-4. applies overlays if safe mode is not active
-5. starts the partition monitor if overlay application was incomplete
-6. runs enabled module startup scripts when overlays succeeded
-7. starts the AMS IPC server
-8. publishes `amsd.ready=1`
-9. watches `sys.boot_completed` to mark boot success
+4. loads enabled module SELinux policies on normal Android boot
+5. applies overlays if safe mode is not active
+6. starts the partition monitor if overlay application was incomplete
+7. runs enabled module startup scripts when overlays succeeded
+8. starts the AMS IPC server
+9. publishes `amsd.ready=1`
+10. watches `sys.boot_completed` to mark boot success
 
 ## AMS IPC
 

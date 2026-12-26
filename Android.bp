@@ -84,6 +84,7 @@ cc_binary {
     static_libs: ["liblzma", "libzstd", "libbz"],
     shared_libs: [
         "libcurl",
+        "libdl",
         "libz",
         "libssl",
     ],
@@ -115,6 +116,7 @@ cc_binary {
         "src/core/security.cpp",
         "src/ams/module_info.cpp",
         "src/ams/module_manager.cpp",
+        "src/ams/selinux.cpp",
         "src/util/crypto/sha256.cpp",
         "src/util/crypto/md5.cpp",
         "src/util/crypto/gpg_verify.cpp",
@@ -133,10 +135,12 @@ cc_binary {
 
 cc_binary {
     name: "amsd",
+    shared_libs: ["libdl"],
     defaults: ["apm_cc_defaults"],
     installable: true,
     srcs: [
         "src/amsd/amsd.cpp",
+        "src/amsd/selinux_policy.cpp",
         "src/amsd/ipc_server.cpp",
         "src/amsd/request_dispatcher.cpp",
         "src/amsd/security_manager.cpp",
@@ -147,6 +151,7 @@ cc_binary {
         "src/core/security.cpp",
         "src/ams/module_info.cpp",
         "src/ams/module_manager.cpp",
+        "src/ams/selinux.cpp",
         "src/util/fs.cpp",
     ],
     local_include_dirs: [

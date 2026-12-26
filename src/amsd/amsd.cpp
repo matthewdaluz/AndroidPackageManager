@@ -256,6 +256,13 @@ int main(int argc, char **argv) {
 
   bool overlaysOk = false;
   if (!safeMode) {
+    // Policy changes are boot-only. A service restart can see overlays
+    // already mounted over the ROM's compiler or policy files.
+    std::string ready;
+    if (!emulatorMode &&
+        (!readSystemProperty("amsd.ready", &ready) || ready != "1"))
+      moduleManager.loadBootPolicies();
+
     std::string overlayErr;
     overlaysOk = moduleManager.applyEnabledModules(&overlayErr);
     if (!overlaysOk && !overlayErr.empty()) {

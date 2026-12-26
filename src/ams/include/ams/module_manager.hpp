@@ -28,6 +28,7 @@
 #pragma once
 
 #include "ams/module_info.hpp"
+#include "ams/selinux.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -66,6 +67,7 @@ public:
   bool removeModule(const std::string &name, ModuleOperationResult &out);
 
   // Called during daemon start to ensure overlays/scripts are applied.
+  void loadBootPolicies();
   bool applyEnabledModules(std::string *errorMsg = nullptr);
   void startEnabledModules();
   bool listModules(std::vector<ModuleStatusEntry> &out,
@@ -93,7 +95,7 @@ private:
                   std::string *errorMsg) const;
   bool ensureRuntimeDirs(std::string *errorMsg) const;
   bool applyOverlayForTarget(std::size_t targetIndex,
-                             const std::vector<std::string> &layers,
+                             const std::vector<OverlayLayer> &layers,
                              std::string *errorMsg);
   bool rebuildOverlays(std::string *errorMsg);
   bool runLifecycleScripts(const ModuleInfo &info, const std::string &moduleDir,
@@ -112,7 +114,7 @@ private:
   std::string modulePath(const std::string &name) const;
   std::string moduleLogPath(const std::string &name) const;
 
-  using OverlayStacks = std::map<std::string, std::vector<std::string>>;
+  using OverlayStacks = std::map<std::string, std::vector<OverlayLayer>>;
   OverlayStacks buildOverlayStacks() const;
 
   void monitorPartitions();

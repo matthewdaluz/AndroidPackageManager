@@ -11,7 +11,7 @@ APM is a GPL-3.0-or-later package manager stack for Android. It combines an APT-
 
 - `apm`: CLI client. It handles local read-only commands, manual package installs, log viewing/export, trusted-key import, and IPC requests to the daemon.
 - `apmd`: privileged package daemon. It handles repository updates, package install/remove/upgrade/autoremove, APK install/uninstall, security sessions, factory reset, and command shim generation.
-- `amsd`: AMS daemon. It applies overlays, runs enabled module scripts at boot, manages AMS safe mode, and exposes module IPC.
+- `amsd`: AMS daemon. It loads [module SELinux policies](docs/wiki/AMS-Module-Development.md#selinux-at-boot), applies overlays, runs enabled module scripts at boot, manages AMS safe mode, and exposes module IPC.
 - AMS: APM Module System. Modules live under `/data/ams/modules` and can overlay `system`, `vendor`, and `product`.
 
 ## Runtime Architecture
