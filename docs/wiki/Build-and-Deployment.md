@@ -213,7 +213,8 @@ It also detects recovery layouts where top-level `bin` or `etc` are symlinks and
 `init.amsd.rc`:
 
 - prepares `/data/ams`
-- starts `amsd` in `post-fs-data`
+- runs the blocking `amsd --boot-apply` preflight in `post-fs-data`
+- starts the disabled daemon after overlays are applied
 - restarts `amsd` again on `sys.boot_completed=1`
 
 `init.apmd.rc`:

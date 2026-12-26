@@ -38,7 +38,7 @@ on post-fs-data
     restorecon_recursive /data/apm
 
 service apmd /system/bin/apmd
-    class core
+    disabled
     user root
     group root system inet shell readproc
     # Compatibility mode: keep su domain unless custom policy merge is guaranteed.

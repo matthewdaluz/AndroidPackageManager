@@ -270,7 +270,7 @@
 (allow shell amsd (unix_stream_socket (connectto read write getopt setopt shutdown)))
 
 ; -----------------------------------------------------------------------------
-; Property service usage (amsd sets amsd.ready=1)
+; Property service usage (amsd publishes boot and IPC readiness)
 ; -----------------------------------------------------------------------------
 (allow amsd property_socket (sock_file (write open getattr)))
 (allow amsd init (unix_stream_socket (connectto)))

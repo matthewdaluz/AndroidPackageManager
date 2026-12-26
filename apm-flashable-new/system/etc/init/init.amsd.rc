@@ -1,5 +1,5 @@
 # AMSD init for LineageOS flashable deployment
-# Starts early so overlay state is ready before apmd starts.
+# Applies overlays synchronously before PackageManager scans system apps.
 
 on post-fs-data
     # Only root may replace boot policy inputs or their parents.
@@ -12,10 +12,11 @@ on post-fs-data
     mkdir /data/ams/.runtime/base 0700 root root
     restorecon_recursive /data/ams
 
+    exec u:r:su:s0 -- /system/bin/amsd --boot-apply
     start amsd
 
 service amsd /system/bin/amsd
-    class core
+    disabled
     user root
     group root system shell
     # Compatibility mode: keep su domain unless custom policy merge is guaranteed.

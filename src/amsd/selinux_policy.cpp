@@ -276,6 +276,15 @@ bool ModuleManager::applyBootModules(std::string *errorMsg) {
   // module from replacing the policy loaded for an earlier one.
   if (fragments.empty())
     return applyEnabledModules(errorMsg);
+
+  // App and policy-free modules must be visible before a slow, unrelated
+  // policy compilation can delay Android's PackageManager system scan.
+  const auto serviceTablesBefore = serviceTables();
+  std::string earlyError;
+  if (!applyEnabledModules(&earlyError)) {
+    logger::warn("AMS: early overlay pass failed: " + earlyError);
+  }
+
   std::string error;
   BootPolicy binary;
   if (!compilePolicy(fragments, binary, error) || !binary.load(error)) {
@@ -295,10 +304,9 @@ bool ModuleManager::applyBootModules(std::string *errorMsg) {
   // servicemanager may already have cached the old service names in response
   // to the first policy load. Signal the change once the new tables are visible,
   // before any module starts services. Keep unrelated boots single-load.
-  const auto before = serviceTables();
   if (!applyEnabledModules(errorMsg))
     return false;
-  if (before != serviceTables()) {
+  if (serviceTablesBefore != serviceTables()) {
     if (!binary.load(error)) {
       if (errorMsg)
         *errorMsg = "Cannot refresh Binder service contexts: " + error;

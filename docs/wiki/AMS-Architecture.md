@@ -195,14 +195,16 @@ At startup, `amsd`:
 
 1. waits for `/data`; emulator builds require `--emulator` and use emulator paths instead
 2. configures logging
-3. evaluates safe mode
-4. loads enabled module SELinux policies on normal Android boot
-5. applies overlays if safe mode is not active
-6. starts the partition monitor if overlay application was incomplete
-7. runs enabled module startup scripts when overlays succeeded
-8. starts the AMS IPC server
-9. publishes `amsd.ready=1`
-10. watches `sys.boot_completed` to mark boot success
+3. in `--boot-apply` mode, evaluates safe mode and synchronously applies overlays
+   before init continues to start PackageManager
+4. mounts policy-free modules before compiling unrelated CIL fragments
+5. records `amsd.overlays.ready=1` after the boot preflight
+6. starts the normal daemon without rebuilding the completed boot overlays
+7. starts the partition monitor if overlay application was incomplete
+8. runs enabled module startup scripts when overlays succeeded
+9. starts the AMS IPC server
+10. publishes `amsd.ready=1`
+11. watches `sys.boot_completed` to mark boot success
 
 ## AMS IPC
 

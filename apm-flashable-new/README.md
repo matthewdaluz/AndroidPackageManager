@@ -56,7 +56,9 @@ Behavior:
 ### `init.amsd.rc`
 
 - creates `/data/ams` runtime directories in `post-fs-data`
-- starts `amsd` early
+- runs `amsd --boot-apply` synchronously so system overlays exist before
+  PackageManager scans system apps
+- starts the disabled `amsd` service only after that preflight
 - uses `u:r:su:s0` as the current compatibility service label
 
 ### `init.apmd.rc`

@@ -1445,8 +1445,12 @@ bool ModuleManager::enableModule(const std::string &name,
     return false;
   }
   if (state.enabled) {
+    if (!applyEnabledModules(&err)) {
+      out.message = err;
+      return false;
+    }
     out.ok = true;
-    out.message = "Module already enabled";
+    out.message = "Module already enabled; overlays refreshed";
     return true;
   }
 

@@ -157,12 +157,29 @@ bool readSystemProperty(const std::string &name, std::string *valueOut) {
   return true;
 }
 
+bool writeSystemProperty(const std::string &name, const std::string &value) {
+  std::string cmd = "setprop " + name + " " + value;
+  const bool debugEnabled = apm::logger::isDebugEnabled();
+  if (debugEnabled) {
+    apm::logger::debug(std::string(kLogFileTag) +
+                       ": writeSystemProperty exec='" + cmd + "'");
+  }
+  const int rc = ::system(cmd.c_str());
+  if (debugEnabled) {
+    apm::logger::debug(std::string(kLogFileTag) +
+                       ": writeSystemProperty result name='" + name +
+                       "' rc=" + std::to_string(rc) + "'");
+  }
+  return rc == 0;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
   std::string socketPathOverride;
   bool debugMode = false;
   bool emulatorMode = false;
+  bool bootApplyMode = false;
 
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -177,9 +194,11 @@ int main(int argc, char **argv) {
 #else
       emulatorMode = true;
 #endif
+    } else if (arg == "--boot-apply") {
+      bootApplyMode = true;
     } else if (arg == "--help" || arg == "-h") {
       std::cout << "amsd - APM Module System daemon\n"
-                << "Usage: amsd [--socket <path>] [--debug]";
+                << "Usage: amsd [--socket <path>] [--debug] [--boot-apply]";
 #ifdef APM_EMULATOR_MODE
       std::cout << " [--emulator]";
 #endif
@@ -200,6 +219,11 @@ int main(int argc, char **argv) {
     return 1;
   }
 #endif
+
+  if (bootApplyMode && emulatorMode) {
+    std::cerr << "Error: --boot-apply is only available on Android.\n";
+    return 1;
+  }
 
   apm::config::setEmulatorMode(emulatorMode);
 
@@ -231,21 +255,26 @@ int main(int argc, char **argv) {
     apm::logger::info("amsd: EMULATOR mode enabled");
 
   apm::ams::ModuleManager moduleManager;
-  apm::amsd::SecurityManager securityManager;
 
   const std::string counterPath = "/data/ams/.amsd_boot_counter";
   const std::string thresholdPath = "/data/ams/.amsd_safe_mode_threshold";
   const std::string safeModeFlag = "/data/ams/.amsd_safe_mode";
 
+  std::string bootApplyReady;
+  const bool bootApplyCompleted =
+      !emulatorMode && !bootApplyMode &&
+      readSystemProperty("amsd.overlays.ready", &bootApplyReady) &&
+      bootApplyReady == "1";
   std::uint64_t threshold =
       apm::ams::ModuleManager::getBootThreshold(thresholdPath, 3);
   std::uint64_t bootCount =
       apm::ams::ModuleManager::getBootCounter(counterPath);
-    bool safeModeFlagActive =
+  const bool safeModeFlagActive =
       apm::ams::ModuleManager::isSafeModeActive(safeModeFlag);
-    bool safeMode = (bootCount >= threshold) || safeModeFlagActive;
+  const bool safeMode = (bootCount >= threshold) || safeModeFlagActive;
 
-  apm::ams::ModuleManager::incrementBootCounter(counterPath, &bootCount);
+  if (bootApplyMode || !bootApplyCompleted)
+    apm::ams::ModuleManager::incrementBootCounter(counterPath, &bootCount);
 
   if (safeMode) {
     apm::logger::warn("amsd: safe mode active (boot counter=" +
@@ -258,14 +287,28 @@ int main(int argc, char **argv) {
   if (!safeMode) {
     // Policy changes are boot-only. A service restart can see overlays
     // already mounted over the ROM's compiler or policy files.
-    std::string ready;
-    const bool firstBootPass = !emulatorMode &&
-        (!readSystemProperty("amsd.ready", &ready) || ready != "1");
+    const bool firstBootPass =
+        !emulatorMode && (bootApplyMode || !bootApplyCompleted);
     std::string overlayErr;
-    overlaysOk = firstBootPass ? moduleManager.applyBootModules(&overlayErr)
-                               : moduleManager.applyEnabledModules(&overlayErr);
+    if (bootApplyCompleted) {
+      overlaysOk = true;
+    } else {
+      overlaysOk = firstBootPass ? moduleManager.applyBootModules(&overlayErr)
+                                 : moduleManager.applyEnabledModules(&overlayErr);
+    }
     if (!overlaysOk && !overlayErr.empty()) {
       apm::logger::error("amsd: failed to apply overlays: " + overlayErr);
+    }
+
+    if (bootApplyMode) {
+      if (!writeSystemProperty("amsd.overlays.ready",
+                               overlaysOk ? "1" : "0")) {
+        apm::logger::warn("amsd: failed to publish boot overlay status");
+      }
+      if (!overlaysOk)
+        return 1;
+      apm::logger::info("amsd: boot overlays applied synchronously");
+      return 0;
     }
 
     if (!overlaysOk) {
@@ -282,6 +325,13 @@ int main(int argc, char **argv) {
     apm::logger::info("amsd: skipping module loading due to safe mode");
   }
 
+  if (bootApplyMode) {
+    if (!writeSystemProperty("amsd.overlays.ready", "1"))
+      apm::logger::warn("amsd: failed to publish safe-mode boot status");
+    return 0;
+  }
+
+  apm::amsd::SecurityManager securityManager;
   apm::amsd::RequestDispatcher dispatcher(moduleManager, securityManager);
   apm::amsd::IpcServer server(socketPath, dispatcher);
   g_server.store(&server, std::memory_order_release);
@@ -335,18 +385,8 @@ int main(int argc, char **argv) {
     });
   }
 
-  const std::string setPropCmd = "setprop amsd.ready 1";
-  const bool debugEnabled = apm::logger::isDebugEnabled();
-  if (debugEnabled) {
-    apm::logger::debug(std::string(kLogFileTag) +
-                       ": exec startup command='" + setPropCmd + "'");
-  }
-  int setPropRc = ::system(setPropCmd.c_str());
-  if (debugEnabled) {
-    apm::logger::debug(std::string(kLogFileTag) +
-                       ": startup command result rc=" +
-                       std::to_string(setPropRc));
-  }
+  if (!writeSystemProperty("amsd.ready", "1"))
+    apm::logger::error("amsd: failed to publish IPC readiness");
 
   server.run();
   bootWatcherStop.store(true);
