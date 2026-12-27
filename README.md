@@ -213,7 +213,7 @@ sudo pacman -Sy --needed \
 Recommended SDK components:
 
 ```bash
-sdkmanager --install \
+sudo sdkmanager --install \
   "build-tools;37.0.0" \
   "cmake;4.1.2" \
   "ndk;r30"
