@@ -55,10 +55,11 @@ Behavior:
 
 ### `init.amsd.rc`
 
-- creates `/data/ams` runtime directories in `post-fs-data`
-- runs `amsd --boot-apply` synchronously so system overlays exist before
-  PackageManager scans system apps
-- starts the disabled `amsd` service only after that preflight
+- has init prepare `/data/apm`, its private `.security` directory and the
+  `/data/ams` tree before either daemon can write to them
+- runs `amsd --boot-apply` synchronously before PackageManager scans system
+  apps, with a 75-second timeout
+- starts the regular `amsd` service after the preflight exits or times out
 - uses `u:r:su:s0` as the current compatibility service label
 
 ### `init.apmd.rc`
@@ -66,7 +67,7 @@ Behavior:
 - exports:
   - `ENV=/system/bin/apm-sh-path`
   - `BASH_ENV=/system/bin/apm-bash-path`
-- creates `/data/apm` and `/data/local/tmp/apm` runtime roots
+- prepares the remaining APM directories and `/data/local/tmp/apm`
 - removes stale shim copies of `apm`, `apmd`, and `amsd` from `/data/local/tmp/apm/bin`
 - removes stale `apmd` socket files
 - starts `apmd` only after `amsd.ready=1`
@@ -131,12 +132,24 @@ Useful environment overrides:
 - `APM_ANDROID_API=<level>`
 - `APM_SELINUX_SOURCE_DIR=/custom/selinux/payload`
 
+## Boot regression test
+
+On Linux with unprivileged user namespaces, run
+`./test_boot.sh /path/to/native/amsd` using a Linux build with
+`APM_EMULATOR_MODE=OFF`. The test runs the preflight in a disposable root,
+checks missing data directories and replays the init directory creation order.
+Verifying encryption and SELinux enforcement still requires an Android device.
+
 ## Flash
 
 1. Build the ZIP.
 2. Boot into LineageOS Recovery.
 3. Sideload or install the generated ZIP.
 4. Reboot Android.
+
+If a previous fresh install rebooted into recovery, check for
+[`set_policy_failed:/data/apm`](../docs/wiki/Troubleshooting.md#recovery-after-a-fresh-zip-install)
+before retrying. Replacing the ZIP alone leaves existing data directories intact.
 
 ## Notes
 

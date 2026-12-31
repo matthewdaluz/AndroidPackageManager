@@ -212,15 +212,15 @@ It also detects recovery layouts where top-level `bin` or `etc` are symlinks and
 
 `init.amsd.rc`:
 
-- prepares `/data/ams`
-- runs the blocking `amsd --boot-apply` preflight in `post-fs-data`
-- starts the disabled daemon after overlays are applied
-- restarts `amsd` again on `sys.boot_completed=1`
+- prepares `/data/apm`, `/data/apm/.security` and `/data/ams` in `post-fs-data`
+- runs `amsd --boot-apply` as the `amsd-boot` oneshot service with a 75-second timeout
+- starts the regular daemon after the preflight returns or times out
+- starts `amsd` on `sys.boot_completed=1` if it is no longer running
 
 `init.apmd.rc`:
 
 - exports boot-level fallback values for `ENV` and `BASH_ENV`
-- prepares `/data/apm` plus `/data/local/tmp/apm`
+- prepares the remaining APM subdirectories and `/data/local/tmp/apm`
 - removes stale sockets and stale shim copies of `apm`, `apmd`, and `amsd`
 - starts `apmd` only after `amsd.ready=1`
 

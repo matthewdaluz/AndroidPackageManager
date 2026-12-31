@@ -118,6 +118,33 @@ Command collision behavior:
 - collisions between managed packages can produce namespaced shims such as `<package>-<command>`
 - install/remove output and `apmd.log` report collision warnings when hotload is rebuilt
 
+## Recovery after a fresh ZIP install
+
+Look in the recovery log or `/sys/fs/pstore/console-ramoops*` for
+`set_policy_failed:/data/apm`. On devices with file-based encryption, Android
+init must set the encryption policy on a new top-level directory while it is
+empty. Older ZIPs ran `amsd --boot-apply` first, which could leave `debug.txt`
+and an empty `.security` directory there. A replacement ZIP preserves that state.
+
+If this was a fresh install and recovery has mounted the real userdata partition
+at `/data`, inspect it from a recovery shell before retrying.
+
+```sh
+ls -la /data/apm /data/apm/.security
+```
+
+Only if you confirm the failed install left just those two entries, with
+an empty `.security`, move the directory aside so init can create a fresh one.
+Keep the backup and install the corrected ZIP before booting Android.
+
+```sh
+test ! -e /data/apm.failed-boot && mv /data/apm /data/apm.failed-boot
+```
+
+If the files are inaccessible, the backup path exists, or there is any previous
+APM state, leave it in place and investigate the logs first. Avoid a factory
+reset or weakening encryption to work around this failure.
+
 ## `module-install` fails
 
 Check:

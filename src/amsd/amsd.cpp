@@ -45,7 +45,6 @@
 #include <signal.h>
 #include <stdio.h>
 #include <string>
-#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 
@@ -55,18 +54,18 @@ constexpr const char *kLogFileTag = "amsd.cpp";
 
 std::atomic<apm::amsd::IpcServer *> g_server{nullptr};
 
-bool isDataAccessible() {
-  struct stat st{};
-  if (stat("/data", &st) != 0) {
-    return false;
-  }
-  return access("/data", R_OK | W_OK | X_OK) == 0;
+bool dataDirsReady() {
+  // Init must set the encryption policy on each top-level directory before
+  // the logger or security helpers can populate it, even on a daemon retry.
+  return access("/data", R_OK | W_OK | X_OK) == 0 &&
+         apm::fs::isDirectory(apm::config::getApmRoot()) &&
+         apm::fs::isDirectory(apm::config::getModuleRuntimeDir());
 }
 
 void waitForDataReady() {
   using namespace std::chrono_literals;
-  while (!isDataAccessible()) {
-    std::cerr << "amsd: waiting for /data to become available..." << std::endl;
+  while (!dataDirsReady()) {
+    std::cerr << "amsd: waiting for init to prepare data directories..." << std::endl;
     std::this_thread::sleep_for(5s);
   }
 }
@@ -231,8 +230,15 @@ int main(int argc, char **argv) {
                                      ? apm::config::getAmsdSocketPath()
                                      : socketPathOverride;
 
-  if (!emulatorMode)
+  if (bootApplyMode) {
+    // Init is waiting for us. Only the asynchronous daemon can retry.
+    if (!dataDirsReady()) {
+      std::cerr << "amsd: boot preflight skipped, data directories unavailable\n";
+      return 1;
+    }
+  } else if (!emulatorMode) {
     waitForDataReady();
+  }
 
   apm::logger::setLogFile(buildLogFilePath());
   apm::logger::setDebugControlFile(apm::config::getDebugFlagFile());

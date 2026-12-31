@@ -193,7 +193,10 @@ Default safe-mode threshold is `3`.
 
 At startup, `amsd`:
 
-1. waits for `/data`; emulator builds require `--emulator` and use emulator paths instead
+1. checks that init has prepared `/data/apm` and `/data/ams/.runtime`.
+   The synchronous preflight exits immediately if they are unavailable.
+   Only the regular daemon waits and retries. Emulator builds use `--emulator`
+   and skip these checks.
 2. configures logging
 3. in `--boot-apply` mode, evaluates safe mode and synchronously applies overlays
    before init continues to start PackageManager
