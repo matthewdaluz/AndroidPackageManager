@@ -1,7 +1,7 @@
-## Tip me!
+## Development is temporarily paused until further notice.
 > 
-> It takes time and effort for me to make Android Package Manager work properly and be useful, and APM is even tested on **actual, physical hardware**, that being my own phone.
-> You can tip me by going to my KoFi page here, and it would mean alot: https://ko-fi.com/mdaluz08
+> I am pausing development of Android Package Manager until further notice, as I do not have the resources to continue development at this time, and I also need to focus on my mental health right now.
+> A final release of APM for the time being will be released shortly to fix the current bootlooping bug.
 
 # APM - Android Package Manager
 
